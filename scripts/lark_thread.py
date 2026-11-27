@@ -5,7 +5,8 @@ Subcommands:
   whoami  Resolve current authorized user's open_id and check bot/user readiness.
   open    Send a P2P root message and immediately start its thread drawer.
   reply   Reply inside an existing P2P thread (--reply-in-thread).
-  listen  Exec `lark-cli event consume` bound strictly to one P2P thread.
+  ack     Add an emoji reaction (default: OnIt) to acknowledge a received message.
+  listen  Run `lark-cli event consume` bound strictly to one P2P thread (auto-acks by default).
   history Fetch recent messages in a thread (recovery/gap check).
 """
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 from typing import Any
@@ -96,6 +98,18 @@ def prepend_mention(body: str, user_id: str, user_name: str | None = None) -> st
     return f'<at user_id="{user_id}">{label}</at>\n\n{body}'
 
 
+def add_reaction(message_id: str, emoji: str = "OnIt", dry_run: bool = False) -> dict[str, Any]:
+    cmd = [
+        "im", "reactions", "create",
+        "--as", "bot",
+        "--params", json.dumps({"message_id": message_id}),
+        "--data", json.dumps({"reaction_type": {"emoji_type": emoji}}),
+    ]
+    if dry_run:
+        return {"ok": True, "dry_run": True, "cmd": ["lark-cli", *cmd]}
+    return run_lark(cmd)
+
+
 def cmd_whoami(_args: argparse.Namespace) -> int:
     info = resolve_user_info()
     print(json.dumps({"ok": True, **info}, ensure_ascii=False, indent=2))
@@ -172,6 +186,21 @@ def cmd_reply(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ack(args: argparse.Namespace) -> int:
+    res = add_reaction(args.message_id, emoji=args.emoji, dry_run=args.dry_run)
+    if args.dry_run:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    data = res.get("data", {})
+    print(json.dumps({
+        "ok": True,
+        "message_id": args.message_id,
+        "emoji": args.emoji,
+        "reaction_id": data.get("reaction_id"),
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_listen(args: argparse.Namespace) -> int:
     user_id = args.user_id or resolve_user_info()["user_id"]
 
@@ -199,11 +228,62 @@ def cmd_listen(args: argparse.Namespace) -> int:
         cmd.extend(["--timeout", args.timeout])
 
     if args.dry_run:
-        print(json.dumps({"ok": True, "dry_run": True, "cmd": cmd}, ensure_ascii=False, indent=2))
+        print(json.dumps({
+            "ok": True,
+            "dry_run": True,
+            "ack_emoji": None if args.no_ack else args.ack_emoji,
+            "cmd": cmd,
+        }, ensure_ascii=False, indent=2))
         return 0
 
-    os.execvpe("lark-cli", cmd, clean_env())
-    return 0
+    if args.no_ack:
+        os.execvpe("lark-cli", cmd, clean_env())
+        return 0
+
+    proc = subprocess.Popen(
+        cmd,
+        env=clean_env(),
+        stdout=subprocess.PIPE,
+        stderr=None,
+        text=True,
+        bufsize=1,
+    )
+
+    def _forward_signal(signum: int, _frame: Any) -> None:
+        if proc.poll() is None:
+            proc.send_signal(signum)
+
+    signal.signal(signal.SIGTERM, _forward_signal)
+    signal.signal(signal.SIGINT, _forward_signal)
+
+    assert proc.stdout is not None
+    try:
+        for line in proc.stdout:
+            raw = line.rstrip("\n")
+            if raw:
+                try:
+                    ev = json.loads(raw)
+                    msg_id = ev.get("message_id") or ev.get("id")
+                    if msg_id:
+                        try:
+                            add_reaction(msg_id, emoji=args.ack_emoji)
+                            print(
+                                f"[lark-thread] acked {msg_id} with {args.ack_emoji}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        except Exception as exc:
+                            print(
+                                f"[lark-thread] warn: failed to add {args.ack_emoji} reaction to {msg_id}: {exc}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                except json.JSONDecodeError:
+                    pass
+            print(raw, flush=True)
+    finally:
+        proc.stdout.close()
+    return proc.wait()
 
 
 def cmd_history(args: argparse.Namespace) -> int:
@@ -252,6 +332,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--dry-run", action="store_true", help="Preview request without sending.")
     p_rep.set_defaults(func=cmd_reply)
 
+    p_ack = sub.add_parser("ack", help="Add an emoji reaction to a received message (default: OnIt).")
+    p_ack.add_argument("--message-id", required=True, help="Target message ID (om_xxx).")
+    p_ack.add_argument("--emoji", default="OnIt", help="Feishu emoji_type (default: OnIt; e.g. OK, Typing, DONE).")
+    p_ack.add_argument("--dry-run", action="store_true", help="Preview command without executing.")
+    p_ack.set_defaults(func=cmd_ack)
+
     p_lis = sub.add_parser("listen", help="Listen for the next user reply in this P2P thread.")
     p_lis.add_argument("--root-id", required=True, help="Root message_id (om_xxx) of the thread.")
     p_lis.add_argument("--thread-id", help="Optional thread_id (omt_xxx) once known.")
@@ -259,6 +345,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_lis.add_argument("--user-id", help="Allowed sender open_id (defaults to current authorized user).")
     p_lis.add_argument("--max-events", type=int, default=1, help="Exit after N matching events (default: 1).")
     p_lis.add_argument("--timeout", help="Optional duration timeout, e.g. 30m, 2h (default: none).")
+    p_lis.add_argument("--ack-emoji", default="OnIt", help="Emoji reaction added immediately on receipt (default: OnIt).")
+    p_lis.add_argument("--no-ack", action="store_true", help="Disable automatic emoji reaction on receipt.")
     p_lis.add_argument("--dry-run", action="store_true", help="Print resolved lark-cli command without running.")
     p_lis.set_defaults(func=cmd_listen)
 

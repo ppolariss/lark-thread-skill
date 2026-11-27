@@ -18,10 +18,11 @@ description: >-
 
 ## 前置依赖
 
-- 本机已安装并初始化 `lark-cli`，且当前用户的 `bot` 和 `user` 身份均为 `ready`（可用 `scripts/lark_thread.py whoami` 自检）。
+- 本机已安装并初始化 `lark-cli`（`@larksuite/cli`），且当前用户的 `bot` 和 `user` 身份均为 `ready`（可用 `scripts/lark_thread.py whoami` 自检）。
 - 助手脚本：[scripts/lark_thread.py](./scripts/lark_thread.py)（位于本 `SKILL.md` 同级目录下，下文用 `<SKILL_DIR>` 表示该目录）。
   - 脚本会自动设置 `LARK_CLI_NO_PROXY=1` 与关闭更新提示，并从 `lark-cli auth status` 自动解析当前授权用户的 `open_id` 与姓名。
   - 在 `open` 和 `reply` 的话题回复开头默认自动插入 `<at user_id="...">` 以触发飞书提醒；纯进度同步可传 `--no-mention` 关闭提醒。
+  - 在 `listen` 捕获到用户的飞书消息时，默认会**立刻自动给该消息贴一个 `OnIt`（「正在做」）表情**作为即时回执（不阻塞唤醒；若缺少表情权限则仅打印告警不影响收消息，也可用 `--ack-emoji <EMOJI>` 换表情或 `--no-ack` 关闭）。
 
 ---
 
@@ -81,7 +82,7 @@ python3 "<SKILL_DIR>/scripts/lark_thread.py" listen \
 进入等待后，只会落入以下分支之一：
 
 #### 分支 A：用户先在「飞书话题」回复
-- 后台监听任务捕获匹配 `root_id`（或 `thread_id`）的用户消息并正常退出（`exit 0`），系统自动唤醒当前会话。
+- 后台监听任务捕获匹配 `root_id`（或 `thread_id`）的用户消息后，会自动给该条消息贴上 `OnIt`（「正在做」）表情回执，并正常退出（`exit 0`）唤醒当前会话（如果监听时禁用了自动回执或需手动补贴，也可调用 `python3 "<SKILL_DIR>/scripts/lark_thread.py" ack --message-id <om_xxx>`）。
 - 从任务输出最后一条 JSON 提取 `.content`（已预解码为可读文本，**不要**对非卡片消息做 `fromjson`）及 `.thread_id`（`omt_xxx`，记住供后续使用）。
 - **不再等待 CLI**：直接按用户的飞书回复执行后续任务。
 - 执行完本步后：

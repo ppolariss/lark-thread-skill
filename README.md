@@ -2,10 +2,11 @@
 
 一个轻量级的 **飞书 P2P 话题双通道接力 Skill**，适用于 Antigravity CLI (`agy`)、Codex CLI、Claude Code 等支持后台任务异步唤醒的本地编码 Agent。
 
-通过官方 `lark-cli` 的 WebSocket 长连接事件能力（**无需公网域名、无需自建 Webhook 服务器、无需常驻守护进程**），将每个 Agent 会话绑定到飞书机器人 P2P 私聊中的一条独立话题抽屉（Thread）：
+通过飞书官方 `lark-cli` 的 WebSocket 长连接事件能力（**无需公网域名、无需自建 Webhook 服务器、无需常驻守护进程**），将每个 Agent 会话绑定到飞书机器人 P2P 私聊中的一条独立话题抽屉（Thread）：
 
 - **每会话一话题（Thread-per-Session）**：同机并发多个 conversation，按各自 `root_id` / `thread_id` 精准隔离，互不串台；
 - **CLI / 飞书双端竞态**：挂起等待后，你在终端 CLI 或手机飞书话题**任意一边回复**，Agent 都会立刻继续往下执行，并自动取消另一边的等待；
+- **即时表情回执**：收到你的飞书回复瞬间，监听脚本会自动给该消息贴上 `OnIt`（「正在做」）表情，无需等模型思考完就能看到「已收到、正在处理」；
 - **双端完整输出**：方案、结果与追问同时完整呈现在终端和飞书话题里，在哪边看都能直接决策；
 - **提醒分级不打扰**：需要你回复时自动在话题内 `@你` 触发提醒；纯阶段进度同步传 `--no-mention` 静默归档，不刷屏主聊天流。
 
@@ -18,31 +19,65 @@ lark-thread/
 ├── SKILL.md                 # Skill 规则与双端竞态工作流定义
 ├── README.md                # 本文档
 └── scripts/
-    └── lark_thread.py       # 零第三方依赖的 Python 助手脚本（封装 open/reply/listen/history/whoami）
+    └── lark_thread.py       # 零第三方依赖的 Python 助手脚本（open / reply / ack / listen / history / whoami）
 ```
 
 ---
 
-## 前置条件
+## 前置依赖与安装
 
-> **重要安全提醒**：请每位使用者使用**自己的飞书自建应用与个人授权**，切勿与他人共用同一个飞书 App ID / App Secret（同 App 跨机器连接 WebSocket 会互相抢事件）。
+> **重要安全提醒**：请每位使用者配置**自己的飞书自建应用与个人授权**，切勿与他人共用同一个飞书 App ID / App Secret（同 App 跨机器连接 WebSocket 会互相抢事件）。
 
-1. **Python 3.10+** 与 **官方 `lark-cli`**（支持 `lark-cli event consume` 和 `im +messages-reply --reply-in-thread`）。
-2. **完成 `lark-cli` 初始化与授权**：
-   ```bash
-   lark-cli config init          # 绑定你自己的飞书自建应用
-   lark-cli auth login           # 完成本人用户身份 OAuth 授权（用于自动解析你的 open_id 和姓名）
-   ```
-3. **飞书开放平台应用后台配置**：
-   - **事件与回调**：订阅方式选择 **「使用长连接接收事件」**，并添加事件 **`im.message.receive_v1`**；
-   - **应用权限（Bot / Tenant 权限）**：开通 `im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:message:readonly`；
-   - **发布与可见范围**：发布应用版本，并确保你自己在应用可用范围内。
+### 1. 运行环境
+
+- **Node.js >= 16**（用于安装与运行官方 `lark-cli`）
+- **Python 3.10+**（仅使用标准库，无需额外 `pip install`）
+- 支持后台任务与 Skill 的本地编码 Agent（如 Antigravity CLI / Codex CLI / Claude Code）
+
+### 2. 安装飞书官方 `lark-cli`
+
+官方仓库：[larksuite/cli](https://github.com/larksuite/cli)（npm 包名 `@larksuite/cli`）：
+
+```bash
+npm install -g @larksuite/cli
+
+# 验证安装（确保支持 event consume 子命令）
+lark-cli --version
+lark-cli event --help
+```
+
+> 若后续需要升级 `lark-cli`（及同步官方内置 skills），直接运行 `lark-cli update`。
+
+### 3. 初始化 `lark-cli` 与授权
+
+```bash
+# 1) 首次初始化，按终端引导创建或绑定你自己的飞书自建应用
+lark-cli config init --new
+
+# 2) 登录你本人的飞书用户身份（用于自动解析你的 open_id 与姓名）
+lark-cli auth login
+
+# 3) 检查 bot 与 user 双身份是否均为 ready
+lark-cli auth status
+```
+
+### 4. 飞书开放平台应用后台检查清单
+
+在 [飞书开放平台开发者后台](https://open.feishu.cn/app) 打开你刚绑定的自建应用，确认以下配置已生效并**发布新版本**：
+
+| 配置项 | 要求 | 用途 |
+|---|---|---|
+| **事件与回调 → 订阅方式** | 选择 **使用长连接接收事件（WebSocket）** | 免公网域名实时收消息 |
+| **事件与回调 → 已添加事件** | `im.message.receive_v1`（接收消息） | 监听你在 P2P 话题里的回复 |
+| **应用权限（Bot / Tenant 权限，必需）** | `im:message:send_as_bot`<br>`im:message.p2p_msg:readonly`<br>`im:message:readonly` | 机器人发消息、收 P2P 回复、查话题历史 |
+| **应用权限（Bot / Tenant 权限，推荐）** | `im:message.reactions:write_only` | 收到你的回复时立刻自动贴 `OnIt`（「正在做」）表情 |
+| **可用范围与发布** | 已发布版本，且你本人在应用可用范围内 | 允许机器人与你私聊收发消息 |
 
 ---
 
-## 安装方式
+## 安装本 Skill
 
-将整个仓库（或 `lark-thread/` 目录）放到你的 Agent Skill 目录即可：
+将本仓库克隆到你的 Agent Skill 目录即可：
 
 ### 方式 1：Antigravity CLI (`agy`)
 
@@ -61,6 +96,8 @@ git clone git@github.com:ppolariss/lark-thread-skill.git ~/.codex/skills/lark-th
 ```bash
 git clone git@github.com:ppolariss/lark-thread-skill.git .agents/skills/lark-thread
 ```
+
+*(如未配置 GitHub SSH，也可把上面命令中的 `git@github.com:ppolariss/lark-thread-skill.git` 替换为 `https://github.com/ppolariss/lark-thread-skill.git`。)*
 
 ---
 
@@ -94,8 +131,8 @@ python3 scripts/lark_thread.py whoami
 1. Agent 会在你的机器人私聊里创建一条带任务标题的根消息，并立即用 `--reply-in-thread` 开启话题抽屉；
 2. Agent 同时在终端和飞书话题里输出完整方案/问题，并在后台静默挂起 `lark-cli event consume`（默认无超时、等待期间不消耗 LLM token）；
 3. 你可以在 **终端 CLI** 或 **飞书话题抽屉** 任意一边回复：
-   - 在飞书话题回复 → 后台监听瞬间捕获（实测延迟约 0.3~0.5s）并唤醒 Agent 继续执行；
-   - 在终端 CLI 回复 → Agent 第一时间停掉旧的飞书监听，直接按你的 CLI 指令往下走。
+   - **在飞书话题回复** → 监听脚本在约 `0.3~0.5s` 内捕获消息，**立刻给你的消息贴上 `OnIt` 表情表示收到正在做**，并唤醒 Agent 继续执行；
+   - **在终端 CLI 回复** → Agent 第一时间停掉旧的飞书监听，直接按你的 CLI 指令往下走。
 
 ---
 
@@ -112,10 +149,14 @@ python3 scripts/lark_thread.py open --title "任务标题" --body "完整内容�
 python3 scripts/lark_thread.py reply --root-id om_xxx --body "后续方案/结论"
 python3 scripts/lark_thread.py reply --root-id om_xxx --body "阶段进度同步" --no-mention
 
-# 4. 挂起监听下一条来自你本人且属于该话题的 P2P 回复（默认 --max-events 1，无超时）
+# 4. 挂起监听下一条来自你本人且属于该话题的 P2P 回复
+#    默认 --max-events 1、无超时、收到后自动贴 OnIt 表情（可用 --ack-emoji OK 更换，或 --no-ack 关闭）
 python3 scripts/lark_thread.py listen --root-id om_xxx --extra-reply-id om_yyy
 
-# 5. 异常断档时拉取话题最近消息补漏
+# 5. 手动给指定消息贴表情回执（默认 OnIt）
+python3 scripts/lark_thread.py ack --message-id om_xxx --emoji OnIt
+
+# 6. 异常断档时拉取话题最近消息补漏
 python3 scripts/lark_thread.py history --thread-id omt_xxx --limit 10
 ```
 
