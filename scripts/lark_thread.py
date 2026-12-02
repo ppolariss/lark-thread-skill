@@ -7,7 +7,7 @@ Subcommands:
   whoami   Resolve current authorized user's open_id and check bot/user readiness.
   status   Show persisted thread state for the current conversation/session.
   open     Send a P2P root message and immediately start its thread drawer.
-  reply    Reply inside an existing P2P thread (supports media, auto .md attachment, OnIt->DONE).
+  reply    Reply inside an existing P2P thread (supports media, attachments, OnIt->DONE).
   ack      Add an emoji reaction (default: OnIt) to a message.
   done     Transition pending acked message(s) from OnIt -> DONE.
   listen   Catch up missed thread messages + listen with burst debounce, auto-ack & media download.
@@ -30,8 +30,6 @@ from pathlib import Path
 from typing import Any
 
 MAX_PROCESSED_IDS = 200
-DEFAULT_MAX_CHARS = 3500
-SUMMARY_PREFIX_CHARS = 1500
 DEFAULT_DEBOUNCE_SEC = 2.0
 DEFAULT_MAX_DEBOUNCE_WAIT_SEC = 8.0
 
@@ -442,56 +440,18 @@ def send_media_reply_in_thread(
     return run_lark(cmd, cwd=cwd)
 
 
-def prepare_body_and_attachments(
-    body: str,
-    max_chars: int,
+def upload_attachments(
     attach_paths: list[str],
-    session_key: str,
     dry_run: bool = False,
-) -> tuple[str, list[str], bool, Path | None]:
-    """Upload explicit --attach files and auto-convert overly long body into a .md attachment."""
+) -> list[str]:
+    """Upload explicit --attach files and return their file_keys."""
     attachment_keys: list[str] = []
     for p in attach_paths:
         if p.startswith("file_"):
             attachment_keys.append(p)
         else:
             attachment_keys.append(upload_file_as_bot(Path(p), dry_run=dry_run))
-
-    auto_attached = False
-    temp_md: Path | None = None
-    final_body = body
-
-    if max_chars > 0 and len(body) > max_chars:
-        out_dir = media_root_dir(session_key) / "outbound"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        temp_md = out_dir / f"full_reply_{stamp}.md"
-        temp_md.write_text(body, encoding="utf-8")
-        try:
-            file_key = upload_file_as_bot(temp_md, dry_run=dry_run)
-            attachment_keys.append(file_key)
-            auto_attached = True
-            snippet = body[:SUMMARY_PREFIX_CHARS]
-            last_nl = snippet.rfind("\n")
-            if last_nl > SUMMARY_PREFIX_CHARS // 2:
-                snippet = snippet[:last_nl]
-            final_body = (
-                f"{snippet.rstrip()}\n\n---\n"
-                f"📄 **完整内容共 {len(body)} 字符，已自动打包为下方 `.md` 附件（`{temp_md.name}`），点开即可查看全文。**"
-            )
-        except Exception as exc:
-            print(
-                f"[lark-thread] warn: auto .md upload failed ({exc}); sending truncated fallback.",
-                file=sys.stderr,
-                flush=True,
-            )
-            final_body = (
-                f"{body[:max_chars - 120].rstrip()}\n\n---\n"
-                f"⚠️ 原文共 {len(body)} 字符，附件上传失败已截断，完整内容见本地：`{temp_md}`"
-            )
-            temp_md = None  # keep file on disk so user/agent can inspect it
-
-    return final_body, attachment_keys, auto_attached, temp_md
+    return attachment_keys
 
 
 # ---------------------------------------------------------------------------
@@ -635,13 +595,8 @@ def cmd_open(args: argparse.Namespace) -> int:
     body = read_body(args.body, args.body_file, required=True)
     assert body is not None
 
-    final_body, attachment_keys, auto_attached, temp_md = prepare_body_and_attachments(
-        body=body,
-        max_chars=0 if args.plain else args.max_chars,
-        attach_paths=args.attach or [],
-        session_key=session_key,
-        dry_run=args.dry_run,
-    )
+    attachment_keys = upload_attachments(args.attach or [], dry_run=args.dry_run)
+    final_body = body
     if not args.no_mention:
         final_body = prepend_mention(final_body, user_id, user_name)
 
@@ -650,8 +605,6 @@ def cmd_open(args: argparse.Namespace) -> int:
     )
 
     if args.dry_run:
-        if temp_md and temp_md.exists():
-            temp_md.unlink(missing_ok=True)
         print(json.dumps({
             "ok": True,
             "dry_run": True,
@@ -659,43 +612,39 @@ def cmd_open(args: argparse.Namespace) -> int:
             "state_file": str(sfile),
             "root_md": root_md,
             "body_preview": final_body[:300],
+            "body_length": len(final_body),
             "attachments": attachment_keys,
-            "auto_attached_md": auto_attached,
         }, ensure_ascii=False, indent=2))
         return 0
 
-    try:
-        root_res = run_lark([
-            "im", "+messages-send",
-            "--as", "bot",
-            "--user-id", user_id,
-            "--markdown", root_md,
-        ])
-        root_data = root_res.get("data", {})
-        root_id = root_data["message_id"]
-        chat_id = root_data.get("chat_id")
+    root_res = run_lark([
+        "im", "+messages-send",
+        "--as", "bot",
+        "--user-id", user_id,
+        "--markdown", root_md,
+    ])
+    root_data = root_res.get("data", {})
+    root_id = root_data["message_id"]
+    chat_id = root_data.get("chat_id")
 
-        content_flag = "--text" if (args.plain and not attachment_keys) else "--markdown"
-        reply_cmd = [
-            "im", "+messages-reply",
-            "--as", "bot",
-            "--message-id", root_id,
-            "--reply-in-thread",
-            content_flag, final_body,
-        ]
-        for fk in attachment_keys:
-            reply_cmd.extend(["--attachment", fk])
-        reply_res = run_lark(reply_cmd)
-        starter_reply_id = reply_res.get("data", {}).get("message_id")
+    content_flag = "--text" if (args.plain and not attachment_keys) else "--markdown"
+    reply_cmd = [
+        "im", "+messages-reply",
+        "--as", "bot",
+        "--message-id", root_id,
+        "--reply-in-thread",
+        content_flag, final_body,
+    ]
+    for fk in attachment_keys:
+        reply_cmd.extend(["--attachment", fk])
+    reply_res = run_lark(reply_cmd)
+    starter_reply_id = reply_res.get("data", {}).get("message_id")
 
-        media_results: list[dict[str, Any]] = []
-        for flag, items in (("--image", args.image or []), ("--file", args.file or []), ("--audio", args.audio or [])):
-            for item in items:
-                mres = send_media_reply_in_thread(root_id, flag, item)
-                media_results.append({"flag": flag, "item": item, "message_id": mres.get("data", {}).get("message_id")})
-    finally:
-        if temp_md and temp_md.exists():
-            temp_md.unlink(missing_ok=True)
+    media_results: list[dict[str, Any]] = []
+    for flag, items in (("--image", args.image or []), ("--file", args.file or []), ("--audio", args.audio or [])):
+        for item in items:
+            mres = send_media_reply_in_thread(root_id, flag, item)
+            media_results.append({"flag": flag, "item": item, "message_id": mres.get("data", {}).get("message_id")})
 
     state = {
         "session_key": session_key,
@@ -719,7 +668,6 @@ def cmd_open(args: argparse.Namespace) -> int:
         "chat_id": chat_id,
         "root_id": root_id,
         "starter_reply_id": starter_reply_id,
-        "auto_attached_md": auto_attached,
         "attachments": attachment_keys,
         "media_replies": media_results,
     }, ensure_ascii=False, indent=2))
@@ -748,49 +696,38 @@ def cmd_reply(args: argparse.Namespace) -> int:
         user_name = user_name or info.get("user_name")
 
     attachment_keys: list[str] = []
-    auto_attached = False
-    temp_md: Path | None = None
     reply_res: dict[str, Any] | None = None
     media_results: list[dict[str, Any]] = []
 
-    try:
-        if body is not None:
-            final_body, attachment_keys, auto_attached, temp_md = prepare_body_and_attachments(
-                body=body,
-                max_chars=0 if args.plain else args.max_chars,
-                attach_paths=args.attach or [],
-                session_key=session_key,
-                dry_run=args.dry_run,
-            )
-            if not args.no_mention and user_id:
-                final_body = prepend_mention(final_body, user_id, user_name)
+    if body is not None:
+        attachment_keys = upload_attachments(args.attach or [], dry_run=args.dry_run)
+        final_body = body
+        if not args.no_mention and user_id:
+            final_body = prepend_mention(final_body, user_id, user_name)
 
-            content_flag = "--text" if (args.plain and not attachment_keys) else "--markdown"
-            cmd = [
-                "im", "+messages-reply",
-                "--as", "bot",
-                "--message-id", root_id,
-                "--reply-in-thread",
-                content_flag, final_body,
-            ]
-            for fk in attachment_keys:
-                cmd.extend(["--attachment", fk])
-            if args.dry_run:
-                cmd.append("--dry-run")
-            reply_res = run_lark(cmd)
+        content_flag = "--text" if (args.plain and not attachment_keys) else "--markdown"
+        cmd = [
+            "im", "+messages-reply",
+            "--as", "bot",
+            "--message-id", root_id,
+            "--reply-in-thread",
+            content_flag, final_body,
+        ]
+        for fk in attachment_keys:
+            cmd.extend(["--attachment", fk])
+        if args.dry_run:
+            cmd.append("--dry-run")
+        reply_res = run_lark(cmd)
 
-        for flag, items in (("--image", args.image or []), ("--file", args.file or []), ("--audio", args.audio or [])):
-            for item in items:
-                mres = send_media_reply_in_thread(root_id, flag, item, dry_run=args.dry_run)
-                media_results.append({
-                    "flag": flag,
-                    "item": item,
-                    "message_id": mres.get("data", {}).get("message_id"),
-                    "dry_run": args.dry_run,
-                })
-    finally:
-        if temp_md and temp_md.exists():
-            temp_md.unlink(missing_ok=True)
+    for flag, items in (("--image", args.image or []), ("--file", args.file or []), ("--audio", args.audio or [])):
+        for item in items:
+            mres = send_media_reply_in_thread(root_id, flag, item, dry_run=args.dry_run)
+            media_results.append({
+                "flag": flag,
+                "item": item,
+                "message_id": mres.get("data", {}).get("message_id"),
+                "dry_run": args.dry_run,
+            })
 
     # Decide OnIt -> DONE transition:
     # Default: transition when normal reply (not --no-mention progress sync), unless --no-done.
@@ -811,7 +748,6 @@ def cmd_reply(args: argparse.Namespace) -> int:
             "ok": True,
             "dry_run": True,
             "root_id": root_id,
-            "auto_attached_md": auto_attached,
             "attachments": attachment_keys,
             "reply_preview": reply_res,
             "media_replies": media_results,
@@ -825,7 +761,6 @@ def cmd_reply(args: argparse.Namespace) -> int:
         "root_id": root_id,
         "chat_id": data.get("chat_id") or state.get("chat_id"),
         "message_id": data.get("message_id"),
-        "auto_attached_md": auto_attached,
         "attachments": attachment_keys,
         "media_replies": media_results,
         "done_transitions": done_results,
@@ -1161,7 +1096,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_open.add_argument("--image", action="append", help="Local image path / URL / img_key to send as in-thread image reply.")
     p_open.add_argument("--file", action="append", help="Local file path / URL / file_key to send as in-thread file reply.")
     p_open.add_argument("--audio", action="append", help="Local .opus/.ogg path / URL / file_key to send as in-thread voice reply.")
-    p_open.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"Auto-attach full .md when body exceeds N chars (default: {DEFAULT_MAX_CHARS}, 0=off).")
     p_open.add_argument("--dry-run", action="store_true", help="Preview request without sending.")
     p_open.set_defaults(func=cmd_open)
 
@@ -1178,7 +1112,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--image", action="append", help="Local image path / URL / img_key to send as in-thread image reply.")
     p_rep.add_argument("--file", action="append", help="Local file path / URL / file_key to send as in-thread file reply.")
     p_rep.add_argument("--audio", action="append", help="Local .opus/.ogg path / URL / file_key to send as in-thread voice reply.")
-    p_rep.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"Auto-attach full .md when body exceeds N chars (default: {DEFAULT_MAX_CHARS}, 0=off).")
     p_rep.add_argument("--done", action="store_true", help="Force transitioning pending OnIt ack(s) to DONE even with --no-mention.")
     p_rep.add_argument("--no-done", action="store_true", help="Skip transitioning pending OnIt ack(s) to DONE.")
     p_rep.add_argument("--done-emoji", default="DONE", help="Emoji type for completion transition (default: DONE).")

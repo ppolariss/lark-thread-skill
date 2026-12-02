@@ -4,9 +4,8 @@ description: >-
   Move or mirror the current conversation's wait-for-user loop into a dedicated
   Feishu P2P topic thread via lark-cli, with persisted per-conversation state
   and gap catch-up, burst-message debouncing, multimodal image/file/audio
-  support, auto-.md attachment for long replies, OnIt->DONE reaction lifecycle,
-  and a guard listener armed while working. Trigger ONLY when the user
-  explicitly invokes `lark-thread` (e.g., `/lark-thread`) or explicitly asks to
+  support, OnIt->DONE reaction lifecycle, and a guard listener armed while
+  working. Trigger ONLY when the user explicitly invokes `lark-thread` (e.g., `/lark-thread`) or explicitly asks to
   open/sync a Feishu P2P thread for this conversation. Do NOT trigger for
   ordinary one-off Feishu message reads/sends (use `lark-im` instead).
 ---
@@ -17,7 +16,6 @@ description: >-
 - **每会话一话题 + 状态持久化**：自动按 `$ANTIGRAVITY_CONVERSATION_ID`（或 `--session-key`）把 `root_id` / `thread_id` / 已处理游标持久化到 `~/.cache/lark-thread/sessions/`，即使 `/compact` 压缩上下文或重启恢复也不会忘话题；每次 `listen` 启动前自动查历史补漏。
 - **连发多条短消息防抖合并**：`listen` 收到第 1 条消息后默认等待 `2s` 滑动防抖窗口（上限 `8s`），自动将用户连发的几条短句合并成一条输出，避免提前截断。
 - **图片 / 文件 / 语音多模态收发**：收到图片、文件、语音、视频时自动下载到 `/tmp/lark-thread-media/<session>/` 并在输出 JSON 的 `resources` 字段给出 `local_path`；发送回复支持 `--attach`（正文附件区）、`--image`、`--file`、`--audio`（均自动支持绝对路径）。
-- **超长输出自动转 `.md` 附件**：正文超过 `3500` 字符时自动将全文打包上传为 `.md` 附件挂在回复下方，正文展示清晰摘要（可用 `--max-chars` 调整或 `0` 关闭）。
 - **表情状态流转（`OnIt` → `DONE`）**：收到用户消息约 `0.5s` 自动贴 `OnIt`（「正在做」）；发出正式回复时自动撤掉 `OnIt` 并换上 `DONE`（「已完成」）；纯进度同步（`--no-mention`）保留 `OnIt` 不提前切 `DONE`。
 - **干活期间持续守门**：进入 `lark-thread` 活跃模式期间，后台始终保持恰好 **1 个** `listen` 任务在线，支持干活中途飞书插话与 CLI/飞书双端无缝接力。
 
@@ -32,7 +30,7 @@ description: >-
 
 - **CLI 与飞书两边都发完整内容**：每次汇报进度、给出具体方案/选项、或提出追问时，**飞书话题正文**与**本轮 CLI 回复正文**都必须包含完整的实质内容（方案细节、关键数据、结论与待决策问题）。
 - **禁止“只发一边、另一边给占位句”**：不要只在飞书发详细方案而在终端只回一句“已发到飞书请查看”，也不要只在终端写完整方案而飞书只发“请回终端看”。
-- **合理做格式适配**：终端回复可保留完整本地文件链接；飞书侧超长正文会自动转 `.md` 附件，严禁发送密钥/token。
+- **长文直接原样发正文**：即使正文较长也直接原样完整发在飞书消息里，**不要**自动截断或转成 `.md` 文件附件（严禁发送密钥/token）。
 - **提醒分级与表情流转**：
   - **需要用户回复 / 本阶段交付** → 默认不加 `--no-mention`：自动 **`@` 用户**触发提醒，同时自动将已收消息的表情从 **`OnIt` 切为 `DONE`**。
   - **纯进度同步、不需要用户回复** → 显式传 **`--no-mention`**：不 `@` 用户，同时**保留 `OnIt`** 表示仍在处理中。
@@ -100,7 +98,7 @@ python3 "<SKILL_DIR>/scripts/lark_thread.py" listen
 - 执行完本阶段任务后：
   1. 用 `reply` 回发到同一话题（自动从持久化状态读取 `root_id`）：
      ```bash
-     # 正式回复 / 追问（默认 @ 用户 + 自动把用户消息从 OnIt 切为 DONE + 超 3500 字自动转 .md 附件）
+     # 正式回复 / 追问（默认 @ 用户 + 自动把用户消息从 OnIt 切为 DONE，长文原样直发）
      python3 "<SKILL_DIR>/scripts/lark_thread.py" reply \
        --body "<完整执行结果 / 具体方案 / 下一轮追问>"
 

@@ -7,7 +7,6 @@
 - **每会话一话题 + 状态持久化**：自动按 `$ANTIGRAVITY_CONVERSATION_ID`（或 `--session-key`）持久化 `root_id` / `thread_id` / 消息游标，`/compact` 或重启恢复绝不丢话题；每次 `listen` 启动前自动查历史补漏，零漏消息；
 - **连发短消息防抖合并**：收到第 1 条消息后默认滑动等待 `2s`（上限 `8s`），把你在飞书拆成多句连发的话自动合并成一条交给 Agent，不再被提前截断；
 - **图片 / 文件 / 语音多模态收发**：你在飞书话题里直接发截图、日志文件、语音或视频，监听脚本自动下载落盘并把本地路径交给 Agent；回复支持 `--image` / `--file` / `--audio` / `--attach`（直接支持绝对路径）；
-- **超长回复自动转 `.md` 附件**：正文超过 `3500` 字自动把全文打包为 `.md` 附件挂在回复下方，消息本体只展示清晰摘要，手机端阅读更舒服、不超字数限制；
 - **表情状态闭环（`OnIt` → `DONE`）**：收到你的消息约 `0.5s` 自动贴 `OnIt`（「正在做」）；正式回复发出时自动撤掉 `OnIt` 并换上 `DONE`（「已完成」）；纯进度同步（`--no-mention`）不打扰且保留 `OnIt`；
 - **干活中途随时插话 + 双端完整输出**：工作期间保持守门监听在线，随时可插话；终端 CLI 与飞书话题双端均输出完整方案/结论，在哪边看都能直接决策。
 
@@ -71,7 +70,7 @@ lark-cli auth status
 | **事件与回调 → 订阅方式** | 选择 **使用长连接接收事件（WebSocket）** | 免公网域名实时收消息 |
 | **事件与回调 → 已添加事件** | `im.message.receive_v1`（接收消息） | 监听你在 P2P 话题里的回复 |
 | **应用权限（Bot / Tenant，必需）** | `im:message:send_as_bot`<br>`im:message.p2p_msg:readonly`<br>`im:message:readonly` | 机器人发消息、收 P2P 回复、查历史补漏与下载收到的图片/文件 |
-| **应用权限（Bot / Tenant，推荐）** | `im:message.reactions:write_only`<br>`im:resource` | 自动贴 `OnIt` → `DONE` 表情流转；上传图片/附件与超长正文自动转 `.md` 附件 |
+| **应用权限（Bot / Tenant，推荐）** | `im:message.reactions:write_only`<br>`im:resource` | 自动贴 `OnIt` → `DONE` 表情流转；主动上传图片/附件回复 |
 | **可用范围与发布** | 已发布版本，且你本人在应用可用范围内 | 允许机器人与你私聊收发消息 |
 
 ---
@@ -134,7 +133,7 @@ python3 scripts/lark_thread.py whoami
 3. 你可以在 **终端 CLI** 或 **飞书话题抽屉** 任意一边回复（支持直接发文字、截图、日志、语音，或连续发多条短句）：
    - **在飞书话题回复** → `listen` 瞬间贴 `OnIt` 表情、2 秒防抖合并连发消息、自动下载图片/文件/语音到 `/tmp/lark-thread-media/`，唤醒 Agent 并并行续挂下一轮守门监听；
    - **干活中途插话** → 守门监听捕获后在当前单个工具步骤返回间隙立刻注入循环；
-   - **正式回复发出** → 自动 `@你` 提醒、正文超 3500 字自动附 `.md` 全文附件，并把你的原消息表情从 **`OnIt` 切为 `DONE`**；
+   - **正式回复发出** → 自动 `@你` 提醒（长文也原样直接发正文），并把你的原消息表情从 **`OnIt` 切为 `DONE`**；
    - **中间进度同步** → 加 `--no-mention` 静默发进话题，不打扰且保留 `OnIt` 表情。
 
 ---
@@ -150,7 +149,7 @@ python3 scripts/lark_thread.py status
 python3 scripts/lark_thread.py open --title "任务标题" --body "完整内容或问题"
 
 # 3. 在同一话题内回复（自动读取已绑定的 root_id，无需手动传 --root-id）
-#    正式回复：默认 @你 + 自动把 OnIt 切为 DONE + 超 3500 字自动附 .md
+#    正式回复：默认 @你 + 自动把 OnIt 切为 DONE（长文原样直发）
 python3 scripts/lark_thread.py reply --body "后续方案/结论"
 #    带图片或文件附件（支持绝对路径）
 python3 scripts/lark_thread.py reply --body "评测结果见图和表格" --image /abs/plot.png --attach /abs/result.csv
